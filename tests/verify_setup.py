@@ -1,5 +1,9 @@
-from data_loader import get_stock_data
-from indicators import calculate_indicators
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core.data_loader import get_stock_data
+from core.indicators import calculate_indicators
 
 def main():
     print("Testing data fetching for FPT...")

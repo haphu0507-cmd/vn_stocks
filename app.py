@@ -5,15 +5,15 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime
 
-from data_loader import (
+from core.data_loader import (
     PRESET_GROUPS, 
     get_stock_data, 
     get_multiple_stocks_data,
     get_stock_intraday_price_depth,
     sync_multiple_price_depth
 )
-from indicators import calculate_indicators, evaluate_signal
-from database import (
+from core.indicators import calculate_indicators, evaluate_signal
+from core.database import (
     test_connection,
     init_mysql_db,
     get_price_depth_from_mysql,
@@ -119,7 +119,8 @@ with st.sidebar.expander("🗄️ Cấu Hình MySQL Database", expanded=False):
     mysql_host = st.text_input("Host", value="localhost", key="m_host")
     mysql_port = st.number_input("Port", value=3306, step=1, key="m_port")
     mysql_user = st.text_input("User", value="root", key="m_user")
-    mysql_password = st.text_input("Password", value="", type="password", key="m_pass")
+    from database import DEFAULT_CONFIG
+    mysql_password = st.text_input("Password", value=DEFAULT_CONFIG.get("password", ""), type="password", key="m_pass")
     mysql_db = st.text_input("Database Name", value="vnstock_db", key="m_db")
     
     mysql_config = {

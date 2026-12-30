@@ -1,7 +1,10 @@
 import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import pandas as pd
-from data_loader import get_stock_intraday_price_depth
-from database import test_connection, init_mysql_db, get_saved_sessions_from_mysql
+from core.data_loader import get_stock_intraday_price_depth
+from core.database import test_connection, init_mysql_db, get_saved_sessions_from_mysql
 
 print("=== VERIFYING PRICE DEPTH & MYSQL MODULES ===")
 

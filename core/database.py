@@ -80,6 +80,27 @@ def test_connection(config: dict = None):
     except Exception as e:
         return False, f"MySQL connection error: {str(e)}"
 
+def _ensure_summary_columns(conn):
+    """Safely adds buy/sell order-count and value columns to price_depth_summary if missing."""
+    existing = set()
+    rows = conn.execute(text("SHOW COLUMNS FROM price_depth_summary;")).fetchall()
+    for r in rows:
+        existing.add(str(r[0]).lower())
+
+    migrations = [
+        ("buy_trade_count", "INT DEFAULT 0"),
+        ("sell_trade_count", "INT DEFAULT 0"),
+        ("other_trade_count", "INT DEFAULT 0"),
+        ("buy_value_vnd", "DOUBLE DEFAULT 0"),
+        ("sell_value_vnd", "DOUBLE DEFAULT 0"),
+        ("other_value_vnd", "DOUBLE DEFAULT 0"),
+        ("total_value_vnd", "DOUBLE DEFAULT 0"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing:
+            conn.execute(text(f"ALTER TABLE price_depth_summary ADD COLUMN `{col_name}` {col_def};"))
+
+
 def init_mysql_db(config: dict = None):
     """Initializes tables in MySQL."""
     cfg = get_db_config(config)
@@ -98,11 +119,20 @@ def init_mysql_db(config: dict = None):
                     other_volume BIGINT DEFAULT 0,
                     total_volume BIGINT DEFAULT 0,
                     trade_count INT DEFAULT 0,
+                    buy_trade_count INT DEFAULT 0,
+                    sell_trade_count INT DEFAULT 0,
+                    other_trade_count INT DEFAULT 0,
+                    buy_value_vnd DOUBLE DEFAULT 0,
+                    sell_value_vnd DOUBLE DEFAULT 0,
+                    other_value_vnd DOUBLE DEFAULT 0,
+                    total_value_vnd DOUBLE DEFAULT 0,
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                     UNIQUE KEY uk_symbol_date_price (symbol, trade_date, price),
                     INDEX idx_symbol_date (symbol, trade_date)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             """))
+
+            _ensure_summary_columns(conn)
             
             # 2. Raw Intraday Trades Table
             conn.execute(text("""
@@ -159,8 +189,43 @@ def save_price_depth_to_mysql(symbol: str, trade_date, price_depth_df: pd.DataFr
         }
         summary_to_save = summary_to_save.rename(columns=col_map)
         
+        # Compute price-level money values (normalize price to VND safely)
+        price_series = pd.to_numeric(summary_to_save['price'], errors='coerce').fillna(0.0)
+        non_zero_p = price_series[price_series > 0]
+        price_mult = 1.0 if (not non_zero_p.empty and non_zero_p.median() >= 1000) else 1000.0
+        price_vnd = price_series * price_mult
+
+        for side in ['buy', 'sell', 'other', 'total']:
+            vol_col = f'{side}_volume'
+            val_col = f'{side}_value_vnd'
+            if vol_col not in summary_to_save.columns:
+                summary_to_save[vol_col] = 0
+            if val_col not in summary_to_save.columns:
+                summary_to_save[val_col] = price_vnd * pd.to_numeric(summary_to_save[vol_col], errors='coerce').fillna(0.0)
+
+        # Backfill per-side trade counts from raw_trades_df when missing
+        if raw_trades_df is not None and not raw_trades_df.empty and 'match_type' in raw_trades_df.columns:
+            if not all(c in summary_to_save.columns for c in ['buy_trade_count', 'sell_trade_count', 'other_trade_count']):
+                rt = raw_trades_df.copy()
+                rt['price_key'] = pd.to_numeric(rt['price'], errors='coerce').round(3)
+                mt = rt['match_type'].astype(str).str.strip().str.lower()
+                rt['_cat'] = mt.apply(lambda s: 'buy' if s in ('buy', 'mua', 'b', 'bu', 'mb') else ('sell' if s in ('sell', 'bán', 'ban', 's', 'sd', 'ms') else 'other'))
+                cnt_tbl = rt.groupby(['price_key', '_cat']).size().unstack(fill_value=0)
+                summary_to_save['_pk'] = pd.to_numeric(summary_to_save['price'], errors='coerce').round(3)
+                for side in ['buy', 'sell', 'other']:
+                    target_c = f'{side}_trade_count'
+                    if target_c not in summary_to_save.columns:
+                        mapping = cnt_tbl[side].to_dict() if side in cnt_tbl.columns else {}
+                        summary_to_save[target_c] = summary_to_save['_pk'].map(mapping).fillna(0).astype(int)
+                summary_to_save = summary_to_save.drop(columns=['_pk'], errors='ignore')
+
         # Select required columns
-        req_cols = ['symbol', 'trade_date', 'price', 'buy_volume', 'sell_volume', 'other_volume', 'total_volume', 'trade_count']
+        req_cols = [
+            'symbol', 'trade_date', 'price',
+            'buy_volume', 'sell_volume', 'other_volume', 'total_volume',
+            'trade_count', 'buy_trade_count', 'sell_trade_count', 'other_trade_count',
+            'buy_value_vnd', 'sell_value_vnd', 'other_value_vnd', 'total_value_vnd',
+        ]
         for col in req_cols:
             if col not in summary_to_save.columns:
                 summary_to_save[col] = 0
